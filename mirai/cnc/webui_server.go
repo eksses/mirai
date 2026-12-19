@@ -42,6 +42,7 @@ type webuiConfig struct {
 	Addr          string
 	Backend       webuiBackend
 	Authenticator webuiAuthenticator
+	Controller    webuiController
 	Logger        *log.Logger
 	PollInterval  time.Duration
 	Now           func() time.Time // test seam; nil means time.Now
@@ -80,6 +81,9 @@ func webuiNewServer(cfg webuiConfig) (*webuiServer, error) {
 	if cfg.Authenticator == nil {
 		return nil, fmt.Errorf("webui: Authenticator is required")
 	}
+	if cfg.Controller == nil {
+		return nil, fmt.Errorf("webui: Controller is required")
+	}
 	if cfg.Addr == "" {
 		cfg.Addr = webuiDefaultAddr
 	}
@@ -117,6 +121,10 @@ func webuiNewServer(cfg webuiConfig) (*webuiServer, error) {
 	mux.HandleFunc("/api/status", s.requireAuth(s.handleStatus))
 	mux.HandleFunc("/api/events", s.requireAuth(s.handleEvents))
 	mux.HandleFunc("/api/stream", s.requireAuth(s.handleStream))
+	mux.HandleFunc("/api/attacks", s.requireAuth(s.handleAttackCatalog))
+	mux.HandleFunc("/api/attack", s.requireAuth(s.handleLaunchAttack))
+	mux.HandleFunc("/api/users", s.requireAuth(s.handleUsers))
+	mux.HandleFunc("/api/history", s.requireAuth(s.handleHistory))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		webuiWriteJSON(w, http.StatusNotFound, webuiAPIError{"not found"})
 	})
@@ -171,7 +179,7 @@ func (s *webuiServer) Run() error {
 	s.wg.Add(1)
 	go s.sessionJanitor()
 
-	s.noteEvent("success", fmt.Sprintf("webui started on %s (read-only monitor)", ln.Addr()))
+	s.noteEvent("success", fmt.Sprintf("webui started on %s (full console)", ln.Addr()))
 
 	err = s.httpS.Serve(ln)
 	if err == http.ErrServerClosed {

@@ -17,7 +17,12 @@ var state = {
   fallbackTimer: null,
   barEls: new Map(),
   feedPinned: true,
-  loginBusy: false
+  loginBusy: false,
+  catalog: null,          // {attacks:[], categories:[], user:{}}
+  flagValues: {},         // flag name -> current input value
+  activeTab: 'monitor',
+  usersLoaded: false,
+  historyLoaded: false
 };
 
 function el(id) { return document.getElementById(id); }
@@ -86,7 +91,18 @@ function showDashboard(user) {
   el('view-dashboard').hidden = false;
   el('user-name').textContent = user.username;
   el('user-role').hidden = !user.admin;
+  el('tab-accounts').hidden = !user.admin;
+  el('field-category').hidden = !user.admin;
+  var quota = el('atk-quota');
+  if (user.maxBots === -1) {
+    quota.textContent = 'your quota: full net';
+  } else if (typeof user.maxBots === 'number') {
+    quota.textContent = 'your quota: ' + user.maxBots + ' bots';
+  } else {
+    quota.textContent = '';
+  }
   connectStream();
+  loadCatalog();
 }
 
 /* ------------------------- login / logout ------------------------- */
@@ -131,6 +147,10 @@ el('logout-btn').addEventListener('click', async function () {
   state.user = null;
   state.events = [];
   state.eventsSeq = 0;
+  state.catalog = null;
+  state.flagValues = {};
+  state.usersLoaded = false;
+  state.historyLoaded = false;
   showLogin(null);
 });
 
@@ -435,3 +455,521 @@ setInterval(tickClock, 1000);
   } catch (_) { /* fall through to login */ }
   showLogin(null);
 })();
+
+/* =========================================================================
+ * Full console: tabs, attack launcher, accounts, history
+ * ====================================================================== */
+
+/* ------------------------- toasts + modal ------------------------- */
+
+function toast(level, text) {
+  var wrap = el('toasts');
+  var node = document.createElement('div');
+  node.className = 'toast';
+  node.dataset.level = level || 'info';
+  node.textContent = text;
+  wrap.appendChild(node);
+  setTimeout(function () { node.classList.add('show'); }, 10);
+  setTimeout(function () {
+    node.classList.remove('show');
+    setTimeout(function () { node.remove(); }, 350);
+  }, 5000);
+}
+
+function confirmDialog(text) {
+  return new Promise(function (resolve) {
+    var modal = el('confirm-modal');
+    el('confirm-text').textContent = text;
+    modal.hidden = false;
+    function close(result) {
+      modal.hidden = true;
+      el('confirm-ok').onclick = null;
+      el('confirm-cancel').onclick = null;
+      modal.onclick = null;
+      resolve(result);
+    }
+    el('confirm-ok').onclick = function () { close(true); };
+    el('confirm-cancel').onclick = function () { close(false); };
+    modal.onclick = function (ev) { if (ev.target === modal) close(false); };
+  });
+}
+
+function setInlineAlert(id, level, text) {
+  var node = el(id);
+  if (!text) { node.hidden = true; node.textContent = ''; return; }
+  node.hidden = false;
+  node.dataset.level = level || 'info';
+  node.textContent = text;
+}
+
+/* ------------------------- tabs ------------------------- */
+
+function switchTab(name) {
+  state.activeTab = name;
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+    b.classList.toggle('active', b.dataset.tab === name);
+  });
+  ['monitor', 'console', 'accounts', 'history'].forEach(function (sec) {
+    var node = el('sec-' + sec);
+    if (node) node.hidden = sec !== name;
+  });
+  if (name === 'accounts' && !state.usersLoaded) loadUsers();
+  if (name === 'history' && !state.historyLoaded) loadHistory();
+}
+
+Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+  b.addEventListener('click', function () { switchTab(b.dataset.tab); });
+});
+
+/* ------------------------- attack catalog ------------------------- */
+
+var BOOL_FLAGS = { rand: 1, df: 1, urg: 1, ack: 1, psh: 1, rst: 1, syn: 1, fin: 1, gcip: 1 };
+
+async function loadCatalog() {
+  try {
+    var res = await api('/api/attacks');
+    if (res.status === 401) { showLogin('Session expired — please sign in again.'); return; }
+    if (res.status !== 200 || !res.data) return;
+    state.catalog = res.data;
+    renderTypeOptions();
+    renderCategoryOptions();
+    renderReference();
+    updatePreview();
+  } catch (_) { /* retry on next interaction */ }
+}
+
+function currentAttack() {
+  if (!state.catalog) return null;
+  var name = el('atk-type').value;
+  var list = state.catalog.attacks || [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].name === name) return list[i];
+  }
+  return null;
+}
+
+function renderTypeOptions() {
+  var sel = el('atk-type');
+  var prev = sel.value;
+  sel.textContent = '';
+  (state.catalog.attacks || []).forEach(function (a) {
+    var opt = document.createElement('option');
+    opt.value = a.name;
+    opt.textContent = a.name + ' — ' + a.description;
+    sel.appendChild(opt);
+  });
+  if (prev) sel.value = prev;
+  if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+  renderFlags();
+}
+
+function renderCategoryOptions() {
+  var sel = el('atk-category');
+  sel.textContent = '';
+  var all = document.createElement('option');
+  all.value = '';
+  all.textContent = 'all categories';
+  sel.appendChild(all);
+  (state.catalog.categories || []).forEach(function (c) {
+    var opt = document.createElement('option');
+    opt.value = c;
+    opt.textContent = c;
+    sel.appendChild(opt);
+  });
+}
+
+function renderFlags() {
+  var root = el('atk-flags');
+  root.textContent = '';
+  var atk = currentAttack();
+  if (!atk || !atk.flags || !atk.flags.length) {
+    var empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = atk ? 'No flags for this attack type' : 'Select an attack type';
+    root.appendChild(empty);
+    renderReference();
+    updatePreview();
+    return;
+  }
+  var seen = {};
+  atk.flags.forEach(function (f) {
+    seen[f.name] = true;
+    var cell = document.createElement('label');
+    cell.className = 'flag-cell';
+    cell.title = f.description;
+
+    var head = document.createElement('span');
+    head.className = 'flag-name';
+    head.textContent = f.name;
+    head.title = f.description;
+
+    var input;
+    if (BOOL_FLAGS[f.name]) {
+      input = document.createElement('select');
+      ['', '0', '1'].forEach(function (v) {
+        var o = document.createElement('option');
+        o.value = v;
+        o.textContent = v === '' ? 'default' : v;
+        input.appendChild(o);
+      });
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = 'default';
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('spellcheck', 'false');
+    }
+    input.dataset.flag = f.name;
+    if (state.flagValues[f.name] !== undefined) input.value = state.flagValues[f.name];
+    input.addEventListener('input', onFlagInput);
+    input.addEventListener('change', onFlagInput);
+
+    cell.append(head, input);
+    root.appendChild(cell);
+  });
+  // drop state for flags no longer present
+  Object.keys(state.flagValues).forEach(function (k) {
+    if (!seen[k]) delete state.flagValues[k];
+  });
+  renderReference();
+  updatePreview();
+}
+
+function onFlagInput(ev) {
+  state.flagValues[ev.target.dataset.flag] = ev.target.value;
+  updatePreview();
+}
+
+function renderReference() {
+  var root = el('atk-reference');
+  root.textContent = '';
+  var atk = currentAttack();
+  var list = atk ? [atk] : (state.catalog ? state.catalog.attacks : []);
+  if (!list || !list.length) {
+    var e0 = document.createElement('div');
+    e0.className = 'empty';
+    e0.textContent = 'Loading…';
+    root.appendChild(e0);
+    return;
+  }
+  list.forEach(function (a) {
+    var block = document.createElement('div');
+    block.className = 'ref-type';
+
+    var title = document.createElement('div');
+    title.className = 'ref-title';
+    title.textContent = a.name;
+
+    var desc = document.createElement('div');
+    desc.className = 'ref-desc';
+    desc.textContent = a.description;
+
+    block.append(title, desc);
+
+    if (a.flags && a.flags.length) {
+      var ul = document.createElement('ul');
+      ul.className = 'ref-flags';
+      a.flags.forEach(function (f) {
+        var li = document.createElement('li');
+        var k = document.createElement('code');
+        k.textContent = f.name;
+        var d = document.createElement('span');
+        d.textContent = f.description;
+        li.append(k, d);
+        ul.appendChild(li);
+      });
+      block.appendChild(ul);
+    }
+    root.appendChild(block);
+  });
+}
+
+el('atk-type').addEventListener('change', function () {
+  renderFlags();
+  updatePreview();
+});
+el('atk-targets').addEventListener('input', updatePreview);
+el('atk-duration').addEventListener('input', updatePreview);
+el('atk-bots').addEventListener('input', updatePreview);
+
+function buildCommand() {
+  var type = el('atk-type').value;
+  var targets = el('atk-targets').value.trim().replace(/\s*,\s*/g, ',');
+  var duration = el('atk-duration').value;
+  if (!type || !targets || !duration) return '';
+  var parts = [type, targets, String(duration)];
+  var flagEls = document.querySelectorAll('#atk-flags [data-flag]');
+  Array.prototype.forEach.call(flagEls, function (input) {
+    var v = (input.value || '').trim();
+    if (v !== '') parts.push(input.dataset.flag + '=' + v);
+  });
+  return parts.join(' ');
+}
+
+function updatePreview() {
+  var cmd = buildCommand();
+  el('atk-preview').textContent = cmd || '—';
+}
+
+el('atk-reset-btn').addEventListener('click', function () {
+  el('atk-targets').value = '';
+  el('atk-duration').value = '60';
+  el('atk-bots').value = '';
+  state.flagValues = {};
+  renderFlags();
+  updatePreview();
+  setInlineAlert('atk-result', 'info', '');
+});
+
+/* ------------------------- launch flow ------------------------- */
+
+el('attack-form').addEventListener('submit', async function (ev) {
+  ev.preventDefault();
+  var cmd = buildCommand();
+  if (!cmd) {
+    setInlineAlert('atk-result', 'error', 'Fill in type, targets and duration first.');
+    return;
+  }
+
+  var botRaw = el('atk-bots').value.trim();
+  var botCount = null;
+  if (botRaw !== '') {
+    botCount = parseInt(botRaw, 10);
+    if (isNaN(botCount) || botCount === 0 || botCount < -1) {
+      setInlineAlert('atk-result', 'error', 'Bot count must be -1 (all) or a positive number.');
+      return;
+    }
+  }
+  var category = state.user && state.user.admin ? el('atk-category').value : '';
+  var effective = botCount === null
+    ? (state.user && typeof state.user.maxBots === 'number' ? state.user.maxBots : -1)
+    : botCount;
+
+  var summary = 'Launch this attack?\n\n' + cmd +
+    '\nBots: ' + (effective === -1 ? 'all' : effective) +
+    (category ? '\nCategory: ' + category : '');
+
+  var ok = await confirmDialog(summary);
+  if (!ok) return;
+
+  var btn = el('atk-launch-btn');
+  btn.disabled = true;
+  btn.textContent = 'Launching…';
+  try {
+    var body = { command: cmd };
+    if (botCount !== null) body.botCount = botCount;
+    if (category) body.category = category;
+    var res = await api('/api/attack', { method: 'POST', body: body });
+    if (res.status === 200) {
+      var d = res.data || {};
+      var botLabel = d.botCount === -1 ? 'all bots' : d.botCount + ' bots';
+      var msg = 'Queued: ' + (d.command || cmd) + ' → ' + botLabel +
+        (d.category ? ' @' + d.category : '');
+      setInlineAlert('atk-result', 'success', msg);
+      toast('success', msg);
+      updatePreview();
+    } else if (res.status === 401) {
+      showLogin('Session expired — please sign in again.');
+    } else {
+      var err = (res.data && res.data.error) || 'Launch failed (HTTP ' + res.status + ')';
+      setInlineAlert('atk-result', 'error', err);
+      toast('error', err);
+    }
+  } catch (_) {
+    setInlineAlert('atk-result', 'error', 'Cannot reach the console backend.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Launch attack';
+  }
+});
+
+/* ------------------------- accounts (admin) ------------------------- */
+
+async function loadUsers() {
+  var body = el('users-body');
+  try {
+    var res = await api('/api/users');
+    if (res.status === 401) { showLogin('Session expired — please sign in again.'); return; }
+    if (res.status === 403) {
+      body.textContent = '';
+      var tr0 = document.createElement('tr');
+      var td0 = document.createElement('td');
+      td0.colSpan = 5;
+      td0.className = 'empty-cell';
+      td0.textContent = 'Admin only';
+      tr0.appendChild(td0);
+      body.appendChild(tr0);
+      return;
+    }
+    if (res.status !== 200 || !res.data) {
+      setInlineAlert('usr-result', 'error', (res.data && res.data.error) || 'Failed to load users');
+      return;
+    }
+    state.usersLoaded = true;
+    renderUsers(res.data.users || []);
+  } catch (_) {
+    setInlineAlert('usr-result', 'error', 'Cannot reach the console backend.');
+  }
+}
+
+function renderUsers(users) {
+  var body = el('users-body');
+  body.textContent = '';
+  el('users-meta').textContent = users.length + ' account' + (users.length === 1 ? '' : 's');
+  if (!users.length) {
+    var tr0 = document.createElement('tr');
+    var td0 = document.createElement('td');
+    td0.colSpan = 5;
+    td0.className = 'empty-cell';
+    td0.textContent = 'No accounts';
+    tr0.appendChild(td0);
+    body.appendChild(tr0);
+    return;
+  }
+  users.forEach(function (u) {
+    var tr = document.createElement('tr');
+
+    var tdName = document.createElement('td');
+    tdName.className = 'cell-strong';
+    tdName.textContent = u.username;
+
+    var tdBots = document.createElement('td');
+    tdBots.textContent = u.maxBots === -1 ? 'full net' : String(u.maxBots);
+
+    var tdRole = document.createElement('td');
+    var role = document.createElement('span');
+    role.className = 'chip';
+    role.dataset.state = u.admin ? 'ok' : 'warn';
+    role.textContent = u.admin ? 'admin' : 'user';
+    tdRole.appendChild(role);
+
+    var tdDur = document.createElement('td');
+    tdDur.textContent = u.durationLimit === 0 ? 'none' : u.durationLimit + 's';
+
+    var tdCool = document.createElement('td');
+    tdCool.textContent = u.cooldown === 0 ? 'none' : u.cooldown + 's';
+
+    tr.append(tdName, tdBots, tdRole, tdDur, tdCool);
+    body.appendChild(tr);
+  });
+}
+
+el('user-form').addEventListener('submit', async function (ev) {
+  ev.preventDefault();
+  var btn = el('usr-create-btn');
+  btn.disabled = true;
+  btn.textContent = 'Creating…';
+  try {
+    var res = await api('/api/users', {
+      method: 'POST',
+      body: {
+        username: el('usr-name').value,
+        password: el('usr-pass').value,
+        maxBots: parseInt(el('usr-bots').value, 10) || -1,
+        durationLimit: parseInt(el('usr-duration').value, 10) || 0,
+        cooldown: parseInt(el('usr-cooldown').value, 10) || 0
+      }
+    });
+    if (res.status === 200) {
+      var name = el('usr-name').value;
+      setInlineAlert('usr-result', 'success', 'User "' + name + '" created.');
+      toast('success', 'Account created: ' + name);
+      el('user-form').reset();
+      el('usr-bots').value = '-1';
+      el('usr-duration').value = '0';
+      el('usr-cooldown').value = '0';
+      state.usersLoaded = false;
+      loadUsers();
+    } else if (res.status === 401) {
+      showLogin('Session expired — please sign in again.');
+    } else {
+      var err = (res.data && res.data.error) || 'Create failed (HTTP ' + res.status + ')';
+      setInlineAlert('usr-result', 'error', err);
+      toast('error', err);
+    }
+  } catch (_) {
+    setInlineAlert('usr-result', 'error', 'Cannot reach the console backend.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Create user';
+  }
+});
+
+/* ------------------------- history ------------------------- */
+
+async function loadHistory() {
+  var body = el('history-body');
+  try {
+    var res = await api('/api/history?limit=50');
+    if (res.status === 401) { showLogin('Session expired — please sign in again.'); return; }
+    if (res.status !== 200 || !res.data) {
+      body.textContent = '';
+      var trE = document.createElement('tr');
+      var tdE = document.createElement('td');
+      tdE.colSpan = 5;
+      tdE.className = 'empty-cell';
+      tdE.textContent = (res.data && res.data.error) || 'Failed to load history';
+      trE.appendChild(tdE);
+      body.appendChild(trE);
+      return;
+    }
+    state.historyLoaded = true;
+    renderHistory(res.data.history || []);
+  } catch (_) {
+    body.textContent = '';
+    var trF = document.createElement('tr');
+    var tdF = document.createElement('td');
+    tdF.colSpan = 5;
+    tdF.className = 'empty-cell';
+    tdF.textContent = 'Cannot reach the console backend';
+    trF.appendChild(tdF);
+    body.appendChild(trF);
+  }
+}
+
+function renderHistory(rows) {
+  var body = el('history-body');
+  body.textContent = '';
+  el('history-meta').textContent = rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies');
+  el('history-scope').textContent = state.user && state.user.admin
+    ? 'every launch recorded by the database (all users)'
+    : 'your recorded launches';
+  if (!rows.length) {
+    var tr0 = document.createElement('tr');
+    var td0 = document.createElement('td');
+    td0.colSpan = 5;
+    td0.className = 'empty-cell';
+    td0.textContent = 'No attacks recorded yet';
+    tr0.appendChild(td0);
+    body.appendChild(tr0);
+    return;
+  }
+  rows.forEach(function (h) {
+    var tr = document.createElement('tr');
+
+    var tdTime = document.createElement('td');
+    tdTime.textContent = fmtTime(h.time * 1000) +
+      (new Date().getFullYear() !== new Date(h.time * 1000).getFullYear()
+        ? ' ' + new Date(h.time * 1000).toLocaleDateString() : '');
+
+    var tdUser = document.createElement('td');
+    tdUser.className = 'cell-strong';
+    tdUser.textContent = h.username;
+
+    var tdCmd = document.createElement('td');
+    tdCmd.className = 'cell-mono';
+    tdCmd.textContent = h.command;
+    tdCmd.title = h.command;
+
+    var tdDur = document.createElement('td');
+    tdDur.textContent = h.duration + 's';
+
+    var tdBots = document.createElement('td');
+    tdBots.textContent = h.maxBots === -1 ? 'all' : String(h.maxBots);
+
+    tr.append(tdTime, tdUser, tdCmd, tdDur, tdBots);
+    body.appendChild(tr);
+  });
+}
+
+el('history-refresh').addEventListener('click', loadHistory);

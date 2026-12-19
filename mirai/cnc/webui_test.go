@@ -66,10 +66,102 @@ func (f *fakeBackend) setCount(n int) {
 }
 
 type fakeAuth struct {
-	mu    sync.Mutex
-	users map[string]string // username -> password
-	err   error
-	calls int
+	mu     sync.Mutex
+	users  map[string]string // username -> password
+	limits map[string]int    // username -> maxBots (default -1)
+	err    error
+	calls  int
+}
+
+// fakeController records control-plane calls and returns scripted outcomes.
+type fakeController struct {
+	mu            sync.Mutex
+	pingErr       error
+	launchOutcome webuiLaunchOutcome
+	launches      []fakeLaunch
+	createResult  bool
+	creates       []fakeCreate
+	users         []webuiUserRow
+	history       []webuiHistoryRow
+	listErr       error
+}
+
+type fakeLaunch struct {
+	Username string
+	Command  string
+	Type     uint8
+	BotCount int
+	Category string
+	Duration uint32
+}
+
+type fakeCreate struct {
+	Username string
+	Password string
+	MaxBots  int
+	Duration int
+	Cooldown int
+}
+
+func (f *fakeController) Ping() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pingErr
+}
+
+func (f *fakeController) Launch(username, command string, atk *Attack, buf []byte, botCount int, category string) webuiLaunchOutcome {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.launches = append(f.launches, fakeLaunch{
+		Username: username,
+		Command:  command,
+		Type:     atk.Type,
+		BotCount: botCount,
+		Category: category,
+		Duration: atk.Duration,
+	})
+	if f.launchOutcome.Status != 0 {
+		return f.launchOutcome
+	}
+	return webuiLaunchOutcome{Status: http.StatusOK}
+}
+
+func (f *fakeController) CreateUser(username, password string, maxBots, duration, cooldown int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.creates = append(f.creates, fakeCreate{
+		Username: username, Password: password,
+		MaxBots: maxBots, Duration: duration, Cooldown: cooldown,
+	})
+	return f.createResult
+}
+
+func (f *fakeController) ListUsers() ([]webuiUserRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.users, nil
+}
+
+func (f *fakeController) ListHistory(scope string, limit int) ([]webuiHistoryRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	out := []webuiHistoryRow{}
+	for _, h := range f.history {
+		if scope != "" && h.Username != scope {
+			continue
+		}
+		out = append(out, h)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (a *fakeAuth) Authenticate(u, p string) (webuiCredentials, error) {
@@ -86,7 +178,13 @@ func (a *fakeAuth) Authenticate(u, p string) (webuiCredentials, error) {
 	if !ok || want != p {
 		return webuiCredentials{}, webuiErrInvalidCredentials
 	}
-	return webuiCredentials{Username: u, Admin: u == "admin", MaxBots: -1}, nil
+	maxBots := -1
+	if a.limits != nil {
+		if v, ok := a.limits[u]; ok {
+			maxBots = v
+		}
+	}
+	return webuiCredentials{Username: u, Admin: u == "admin", MaxBots: maxBots}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -95,10 +193,16 @@ func (a *fakeAuth) Authenticate(u, p string) (webuiCredentials, error) {
 
 func newTestServer(t *testing.T, backend webuiBackend, auth webuiAuthenticator) (*webuiServer, *httptest.Server) {
 	t.Helper()
+	return newTestServerWithController(t, backend, auth, &fakeController{createResult: true})
+}
+
+func newTestServerWithController(t *testing.T, backend webuiBackend, auth webuiAuthenticator, ctrl webuiController) (*webuiServer, *httptest.Server) {
+	t.Helper()
 	srv, err := webuiNewServer(webuiConfig{
 		Addr:          "127.0.0.1:0",
 		Backend:       backend,
 		Authenticator: auth,
+		Controller:    ctrl,
 		PollInterval:  100 * time.Millisecond,
 		Now:           time.Now,
 	})
@@ -476,6 +580,7 @@ func TestWebuiSessionIdleExpiry(t *testing.T) {
 		Addr:          "127.0.0.1:0",
 		Backend:       backend,
 		Authenticator: auth,
+		Controller:    &fakeController{},
 		PollInterval:  time.Hour,
 		Now:           func() time.Time { return now },
 	})
@@ -532,6 +637,7 @@ func TestWebuiPanicRecovery(t *testing.T) {
 		Addr:          "127.0.0.1:0",
 		Backend:       backend,
 		Authenticator: auth,
+		Controller:    &fakeController{},
 		PollInterval:  time.Hour,
 	})
 	if err != nil {
@@ -606,4 +712,418 @@ func TestWebuiWithRealClientList(t *testing.T) {
 // netPipe gives an in-memory connection pair for tests.
 func netPipe() (net.Conn, net.Conn) {
 	return net.Pipe()
+}
+
+// ---------------------------------------------------------------------------
+// Full console: catalog, attack launching, accounts, history
+// ---------------------------------------------------------------------------
+
+func TestWebuiAttackCatalog(t *testing.T) {
+	backend := &fakeBackend{}
+	backend.setCount(2)
+	auth := &fakeAuth{users: map[string]string{"admin": "s", "alice": "s"}}
+	ctrl := &fakeController{}
+	_, ts := newTestServerWithController(t, backend, auth, ctrl)
+
+	// unauthenticated → 401
+	code, _, _ := doJSON(t, http.MethodGet, ts.URL+"/api/attacks", nil, nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", code)
+	}
+
+	// admin sees the full catalog, including the admin-only source flag
+	jar := login(t, ts, "admin", "s")
+	code, data, _ := doJSON(t, http.MethodGet, ts.URL+"/api/attacks", nil, jar)
+	if code != http.StatusOK {
+		t.Fatalf("catalog: %d %s", code, data)
+	}
+	var cat struct {
+		Attacks []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Flags       []struct {
+				Name string `json:"name"`
+				ID   uint8  `json:"id"`
+			} `json:"flags"`
+		} `json:"attacks"`
+		Categories []string `json:"categories"`
+		User       struct {
+			Username string `json:"username"`
+			Admin    bool   `json:"admin"`
+			MaxBots  int    `json:"maxBots"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(data, &cat); err != nil {
+		t.Fatalf("catalog json: %v", err)
+	}
+	if len(cat.Attacks) < 10 {
+		t.Fatalf("expected the full attack list, got %d", len(cat.Attacks))
+	}
+	foundUDP := false
+	hasSource := false
+	for _, a := range cat.Attacks {
+		if a.Name == "udp" {
+			foundUDP = true
+			if a.Description == "" {
+				t.Fatal("udp must carry a description")
+			}
+			for _, f := range a.Flags {
+				if f.Name == "source" {
+					hasSource = true
+				}
+			}
+		}
+	}
+	if !foundUDP {
+		t.Fatal("udp missing from catalog")
+	}
+	if !hasSource {
+		t.Fatal("admin should see the source flag on udp")
+	}
+	if len(cat.Categories) != 1 || cat.Categories[0] != "lab" {
+		t.Fatalf("categories: %+v", cat.Categories)
+	}
+	if !cat.User.Admin || cat.User.MaxBots != -1 {
+		t.Fatalf("user block: %+v", cat.User)
+	}
+
+	// non-admin: source flag must be hidden
+	jar2 := login(t, ts, "alice", "s")
+	_, data2, _ := doJSON(t, http.MethodGet, ts.URL+"/api/attacks", nil, jar2)
+	if err := json.Unmarshal(data2, &cat); err != nil {
+		t.Fatalf("catalog json2: %v", err)
+	}
+	for _, a := range cat.Attacks {
+		for _, f := range a.Flags {
+			if f.Name == "source" {
+				t.Fatal("non-admin must not see the source flag")
+			}
+		}
+	}
+}
+
+func TestWebuiLaunchAttackValidation(t *testing.T) {
+	backend := &fakeBackend{}
+	auth := &fakeAuth{
+		users:  map[string]string{"admin": "s", "limited": "s"},
+		limits: map[string]int{"limited": 5},
+	}
+	ctrl := &fakeController{}
+	_, ts := newTestServerWithController(t, backend, auth, ctrl)
+	jar := login(t, ts, "admin", "s")
+
+	// unauthenticated → 401
+	code, _, _ := doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60"}, nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("unauth: expected 401, got %d", code)
+	}
+
+	// GET → 405
+	code, _, _ = doJSON(t, http.MethodGet, ts.URL+"/api/attack", nil, jar)
+	if code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: expected 405, got %d", code)
+	}
+
+	// cross-origin POST → 403
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/attack",
+		strings.NewReader(`{"command":"udp 192.0.2.1 60"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://evil.example")
+	for k, v := range jar {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("origin req: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("origin: expected 403, got %d", res.StatusCode)
+	}
+
+	// unknown attack type → 400 with the cleaned console message
+	code, data, _ := doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "nope 192.0.2.1 60"}, jar)
+	if code != http.StatusBadRequest {
+		t.Fatalf("bad type: expected 400, got %d (%s)", code, data)
+	}
+	if strings.Contains(string(data), "\x1b") {
+		t.Fatal("ANSI escapes must be stripped from API errors")
+	}
+
+	// missing targets → 400
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp"}, jar)
+	if code != http.StatusBadRequest {
+		t.Fatalf("missing targets: expected 400, got %d", code)
+	}
+
+	// bot count 0 → 400
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60", "botCount": 0}, jar)
+	if code != http.StatusBadRequest {
+		t.Fatalf("botCount 0: expected 400, got %d", code)
+	}
+
+	// category targeting is admin-only
+	limitedJar := login(t, ts, "limited", "s")
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60", "category": "lab"}, limitedJar)
+	if code != http.StatusForbidden {
+		t.Fatalf("category as non-admin: expected 403, got %d", code)
+	}
+
+	// bot count over the account limit → 400
+	code, data, _ = doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60", "botCount": 10}, limitedJar)
+	if code != http.StatusBadRequest {
+		t.Fatalf("over limit: expected 400, got %d (%s)", code, data)
+	}
+
+	// valid launch: full pipeline reached with the right arguments
+	code, data, _ = doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 90 len=512"}, jar)
+	if code != http.StatusOK {
+		t.Fatalf("valid launch: expected 200, got %d (%s)", code, data)
+	}
+	var out struct {
+		OK       bool     `json:"ok"`
+		Type     string   `json:"type"`
+		Duration uint32   `json:"duration"`
+		Targets  []string `json:"targets"`
+		BotCount int      `json:"botCount"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("launch json: %v", err)
+	}
+	if !out.OK || out.Type != "udp" || out.Duration != 90 {
+		t.Fatalf("launch response: %+v", out)
+	}
+	if len(out.Targets) != 1 || out.Targets[0] != "192.0.2.1" {
+		t.Fatalf("targets: %+v", out.Targets)
+	}
+	// default bot count = account limit (-1 = all)
+	if out.BotCount != -1 {
+		t.Fatalf("default botCount: got %d, want -1", out.BotCount)
+	}
+
+	ctrl.mu.Lock()
+	if len(ctrl.launches) != 1 {
+		ctrl.mu.Unlock()
+		t.Fatalf("expected 1 recorded launch, got %d", len(ctrl.launches))
+	}
+	l := ctrl.launches[0]
+	ctrl.mu.Unlock()
+	if l.Username != "admin" || l.Command != "udp 192.0.2.1 90 len=512" || l.BotCount != -1 {
+		t.Fatalf("recorded launch: %+v", l)
+	}
+
+	// limited user with explicit count inside their quota
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60", "botCount": 5}, limitedJar)
+	if code != http.StatusOK {
+		t.Fatalf("limited launch: expected 200, got %d", code)
+	}
+
+	// the launch must have produced an activity event
+	_, data, _ = doJSON(t, http.MethodGet, ts.URL+"/api/events?limit=50", nil, jar)
+	var evs struct {
+		Events []webuiEvent `json:"events"`
+	}
+	_ = json.Unmarshal(data, &evs)
+	found := false
+	for _, ev := range evs.Events {
+		if strings.Contains(ev.Text, "attack launched by admin") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a launch event, got %+v", evs.Events)
+	}
+}
+
+func TestWebuiLaunchAttackControllerOutcomes(t *testing.T) {
+	backend := &fakeBackend{}
+	auth := &fakeAuth{users: map[string]string{"admin": "s"}}
+
+	// cooldown → 409
+	ctrl := &fakeController{launchOutcome: webuiLaunchOutcome{
+		Status: http.StatusConflict, Message: "Please wait 10 seconds before sending another attack",
+	}}
+	_, ts := newTestServerWithController(t, backend, auth, ctrl)
+	jar := login(t, ts, "admin", "s")
+	code, data, _ := doJSON(t, http.MethodPost, ts.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60"}, jar)
+	if code != http.StatusConflict {
+		t.Fatalf("cooldown: expected 409, got %d (%s)", code, data)
+	}
+	if !strings.Contains(string(data), "wait 10 seconds") {
+		t.Fatalf("cooldown message missing: %s", data)
+	}
+
+	// whitelist → 403
+	ctrl2 := &fakeController{launchOutcome: webuiLaunchOutcome{
+		Status: http.StatusForbidden, Message: "target matches a whitelisted prefix and was not queued",
+	}}
+	_, ts2 := newTestServerWithController(t, backend, auth, ctrl2)
+	jar2 := login(t, ts2, "admin", "s")
+	code, _, _ = doJSON(t, http.MethodPost, ts2.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60"}, jar2)
+	if code != http.StatusForbidden {
+		t.Fatalf("whitelist: expected 403, got %d", code)
+	}
+
+	// database down → 503
+	ctrl3 := &fakeController{pingErr: fmt.Errorf("dial tcp 127.0.0.1:3306: connection refused")}
+	_, ts3 := newTestServerWithController(t, backend, auth, ctrl3)
+	jar3 := login(t, ts3, "admin", "s")
+	code, _, _ = doJSON(t, http.MethodPost, ts3.URL+"/api/attack",
+		map[string]interface{}{"command": "udp 192.0.2.1 60"}, jar3)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("db down: expected 503, got %d", code)
+	}
+}
+
+func TestWebuiCreateUser(t *testing.T) {
+	backend := &fakeBackend{}
+	auth := &fakeAuth{users: map[string]string{"admin": "s", "alice": "s"}}
+	ctrl := &fakeController{createResult: true}
+	_, ts := newTestServerWithController(t, backend, auth, ctrl)
+	jar := login(t, ts, "admin", "s")
+
+	// non-admin → 403
+	aliceJar := login(t, ts, "alice", "s")
+	code, _, _ := doJSON(t, http.MethodPost, ts.URL+"/api/users",
+		map[string]interface{}{"username": "x", "password": "y"}, aliceJar)
+	if code != http.StatusForbidden {
+		t.Fatalf("non-admin create: expected 403, got %d", code)
+	}
+
+	// validation failures
+	for _, tc := range []struct {
+		name string
+		body map[string]interface{}
+	}{
+		{"empty username", map[string]interface{}{"username": "", "password": "p"}},
+		{"long username", map[string]interface{}{"username": strings.Repeat("u", 33), "password": "p"}},
+		{"empty password", map[string]interface{}{"username": "u", "password": ""}},
+		{"duration too big", map[string]interface{}{"username": "u", "password": "p", "durationLimit": 5000}},
+		{"negative cooldown", map[string]interface{}{"username": "u", "password": "p", "cooldown": -1}},
+		{"bots below -1", map[string]interface{}{"username": "u", "password": "p", "maxBots": -2}},
+	} {
+		code, data, _ := doJSON(t, http.MethodPost, ts.URL+"/api/users", tc.body, jar)
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d (%s)", tc.name, code, data)
+		}
+	}
+
+	// valid creation reaches the controller with the right arguments
+	code, data, _ := doJSON(t, http.MethodPost, ts.URL+"/api/users",
+		map[string]interface{}{
+			"username": "bob", "password": "pw",
+			"maxBots": 50, "durationLimit": 120, "cooldown": 30,
+		}, jar)
+	if code != http.StatusOK {
+		t.Fatalf("create: expected 200, got %d (%s)", code, data)
+	}
+	ctrl.mu.Lock()
+	if len(ctrl.creates) != 1 {
+		ctrl.mu.Unlock()
+		t.Fatalf("expected 1 create, got %d", len(ctrl.creates))
+	}
+	c := ctrl.creates[0]
+	ctrl.mu.Unlock()
+	if c.Username != "bob" || c.Password != "pw" || c.MaxBots != 50 || c.Duration != 120 || c.Cooldown != 30 {
+		t.Fatalf("create args: %+v", c)
+	}
+
+	// duplicate / database failure → 409
+	ctrl.mu.Lock()
+	ctrl.createResult = false
+	ctrl.mu.Unlock()
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/users",
+		map[string]interface{}{"username": "bob", "password": "pw"}, jar)
+	if code != http.StatusConflict {
+		t.Fatalf("duplicate: expected 409, got %d", code)
+	}
+
+	// database down → 503
+	ctrl.mu.Lock()
+	ctrl.pingErr = fmt.Errorf("connection refused")
+	ctrl.mu.Unlock()
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/users",
+		map[string]interface{}{"username": "c", "password": "p"}, jar)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("db down: expected 503, got %d", code)
+	}
+}
+
+func TestWebuiUsersAndHistory(t *testing.T) {
+	backend := &fakeBackend{}
+	auth := &fakeAuth{users: map[string]string{"admin": "s", "alice": "s"}}
+	ctrl := &fakeController{
+		users: []webuiUserRow{
+			{Username: "admin", MaxBots: -1, Admin: true, DurationLimit: 0, Cooldown: 0},
+			{Username: "alice", MaxBots: 100, Admin: false, DurationLimit: 60, Cooldown: 10},
+		},
+		history: []webuiHistoryRow{
+			{Time: 100, Username: "admin", Command: "udp 1.2.3.4 60", Duration: 60, MaxBots: -1},
+			{Time: 200, Username: "alice", Command: "syn 5.6.7.8 30", Duration: 30, MaxBots: 10},
+		},
+	}
+	_, ts := newTestServerWithController(t, backend, auth, ctrl)
+	jar := login(t, ts, "admin", "s")
+	aliceJar := login(t, ts, "alice", "s")
+
+	// users list: admin only
+	code, data, _ := doJSON(t, http.MethodGet, ts.URL+"/api/users", nil, jar)
+	if code != http.StatusOK {
+		t.Fatalf("users: %d %s", code, data)
+	}
+	var uout struct {
+		Users []webuiUserRow `json:"users"`
+	}
+	if err := json.Unmarshal(data, &uout); err != nil {
+		t.Fatalf("users json: %v", err)
+	}
+	if len(uout.Users) != 2 || uout.Users[0].Username != "admin" || !uout.Users[0].Admin {
+		t.Fatalf("users rows: %+v", uout.Users)
+	}
+	code, _, _ = doJSON(t, http.MethodGet, ts.URL+"/api/users", nil, aliceJar)
+	if code != http.StatusForbidden {
+		t.Fatalf("non-admin users: expected 403, got %d", code)
+	}
+	// unsupported method → 405
+	code, _, _ = doJSON(t, http.MethodDelete, ts.URL+"/api/users", nil, jar)
+	if code != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE users: expected 405, got %d", code)
+	}
+
+	// history: admin sees all, user sees only their own
+	code, data, _ = doJSON(t, http.MethodGet, ts.URL+"/api/history", nil, jar)
+	if code != http.StatusOK {
+		t.Fatalf("history: %d %s", code, data)
+	}
+	var hout struct {
+		History []webuiHistoryRow `json:"history"`
+	}
+	if err := json.Unmarshal(data, &hout); err != nil {
+		t.Fatalf("history json: %v", err)
+	}
+	if len(hout.History) != 2 {
+		t.Fatalf("admin history: %+v", hout.History)
+	}
+	code, data, _ = doJSON(t, http.MethodGet, ts.URL+"/api/history", nil, aliceJar)
+	if err := json.Unmarshal(data, &hout); err != nil {
+		t.Fatalf("history json2: %v", err)
+	}
+	if len(hout.History) != 1 || hout.History[0].Username != "alice" {
+		t.Fatalf("non-admin history should be scoped: %+v", hout.History)
+	}
+	// method guard
+	code, _, _ = doJSON(t, http.MethodPost, ts.URL+"/api/history", nil, jar)
+	if code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST history: expected 405, got %d", code)
+	}
 }

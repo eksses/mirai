@@ -11,8 +11,11 @@ package main
 //   WEBUI_ENABLED   set to "0"/"false" to disable the dashboard
 //   WEBUI_ADDR      listen address (default 127.0.0.1:8080)
 //
-// The dashboard is read-only: it never sends commands to bots, never
-// launches attacks and exposes no command-execution endpoint.
+// The dashboard is a full console: monitoring (bot counts, database health,
+// activity events) plus the same control operations the telnet admin
+// console offers — attack launching, adduser, bot-count/category targeting
+// — all through the existing server-side checks (CanLaunchAttack,
+// whitelist, per-account limits).
 
 import (
 	"fmt"
@@ -83,6 +86,7 @@ func init() {
 		Addr:          addr,
 		Backend:       cncWebuiBackend{},
 		Authenticator: cncWebuiAuthenticator{},
+		Controller:    cncWebuiController{},
 	})
 	if err != nil {
 		fmt.Println("[webui] init failed:", err)

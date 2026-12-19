@@ -28,6 +28,7 @@ const webuiSessionCookie = "mirai_webui_session"
 type webuiSession struct {
 	Username  string
 	Admin     bool
+	MaxBots   int
 	IP        string
 	CreatedAt time.Time
 	LastSeen  time.Time
@@ -53,22 +54,23 @@ func newWebuiSessionStore(idleTTL, absTTL time.Duration, now func() time.Time) *
 	}
 }
 
-func (s *webuiSessionStore) create(username string, admin bool, ip string) (string, *webuiSession) {
+func (s *webuiSessionStore) create(username string, admin bool, maxBots int, ip string) (string, *webuiSession) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		// crypto/rand failing is fatal for session security; fall back to a
 		// time-based token rather than a predictable static one.
 		token := fmt.Sprintf("%x", []byte(fmt.Sprintf("%d-%s-%d", s.now().UnixNano(), username, len(s.sessions))))
-		return token, s.put(token, username, admin, ip)
+		return token, s.put(token, username, admin, maxBots, ip)
 	}
 	token := hex.EncodeToString(raw)
-	return token, s.put(token, username, admin, ip)
+	return token, s.put(token, username, admin, maxBots, ip)
 }
 
-func (s *webuiSessionStore) put(token, username string, admin bool, ip string) *webuiSession {
+func (s *webuiSessionStore) put(token, username string, admin bool, maxBots int, ip string) *webuiSession {
 	sess := &webuiSession{
 		Username:  username,
 		Admin:     admin,
+		MaxBots:   maxBots,
 		IP:        ip,
 		CreatedAt: s.now(),
 		LastSeen:  s.now(),
@@ -290,7 +292,7 @@ func (s *webuiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, _ := s.sessions.create(creds.Username, creds.Admin, ip)
+	token, _ := s.sessions.create(creds.Username, creds.Admin, creds.MaxBots, ip)
 	cookie := &http.Cookie{
 		Name:     webuiSessionCookie,
 		Value:    token,
@@ -362,6 +364,7 @@ func (s *webuiServer) handleMe(w http.ResponseWriter, r *http.Request) {
 		"user": map[string]interface{}{
 			"username": sess.Username,
 			"admin":    sess.Admin,
+			"maxBots":  sess.MaxBots,
 		},
 	})
 }

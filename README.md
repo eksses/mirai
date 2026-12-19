@@ -2,8 +2,9 @@
 
 A complete, working fork of the leaked **Mirai botnet** source code (bot, CnC,
 loader, downloader, tools), extended with a **production-quality inbuilt web UI**
-for the CnC — written in Go, compiled into the CnC binary, and operating
-strictly in read-only monitoring mode.
+for the CnC — written in Go, compiled into the CnC binary, and offering **full
+console parity**: monitoring plus attack launching, account management and
+history, all through the same server-side checks as the native admin console.
 
 ---
 
@@ -63,9 +64,10 @@ large-scale DDoS attacks.
 This fork keeps the original leaked code intact and adds:
 
 - A **Go module** (`mirai/go.mod`) so the CnC builds with modern Go toolchains
-- An **inbuilt web UI** for the CnC: a read-only monitoring dashboard with
-  real authentication against the real database, live updates over SSE, and a
-  full test suite — **no mocks, no demo mode, zero edits to existing files**
+- An **inbuilt web UI** for the CnC: a full console with real authentication
+  against the real database, attack launching, account management, history,
+  live updates over SSE, and a full test suite — **no mocks, no demo mode,
+  zero edits to existing files**
 - Complete documentation for every component (this README + `mirai/cnc/WEBUI.md`)
 
 ### High-level data flow
@@ -147,7 +149,7 @@ The command-and-control server, written in Go (single `package main`).
 | `clientList.go` | Concurrent client registry with `Count()` / `Distribution()` accessors |
 | `database.go` | MySQL access: `TryLogin`, `CheckApiCode`, user/history/whitelist queries |
 | `constants.go` | ASCII-art console banner |
-| `webui_hook.go`, `webui_server.go`, `webui_auth.go`, `webui_status.go`, `webui_test.go` | **Inbuilt web UI** (see below) |
+| `webui_hook.go`, `webui_server.go`, `webui_auth.go`, `webui_status.go`, `webui_control.go`, `webui_test.go` | **Inbuilt web UI** (see below) |
 | `prompt.txt` | Admin console prompt text |
 
 Database connection defaults (in `main.go`): `root` / `password` @
@@ -155,26 +157,32 @@ Database connection defaults (in `main.go`): `root` / `password` @
 
 ### Inbuilt Web UI (`mirai/cnc/webui_*`)
 
-A **production-quality, read-only monitoring console compiled into the CnC
-binary** — new files only, zero changes to any existing file. Full details in
+A **production-quality full console compiled into the CnC binary** — new files
+only, zero changes to any existing file. Full details in
 **[`mirai/cnc/WEBUI.md`](mirai/cnc/WEBUI.md)**.
 
 - **Real everything**: login via the real `database.TryLogin`, bot counts from
-  the real `clientList`, database health from a real driver ping — no mocks
-  and no demo mode anywhere
-- **Features**: dashboard (bot count + source distribution, DB latency/health,
-  console & webui uptime), activity event feed, live updates via Server-Sent
-  Events with REST fallback, embedded self-contained dark UI (no CDNs)
+  the real `clientList`, attacks through the real `NewAttack`/`Build` +
+  `CanLaunchAttack` + whitelist + `QueueBuf` pipeline, accounts via the real
+  `CreateUser` — no mocks and no demo mode anywhere
+- **Monitoring**: dashboard (bot count + source distribution, DB
+  latency/health, console & webui uptime), activity event feed, live updates
+  via Server-Sent Events with REST fallback, embedded self-contained dark UI
+  (no CDNs)
+- **Full control (same as the telnet console)**: attack launcher with the
+  complete type/flag catalog, `-N` bot-count and `@category` targeting,
+  `adduser` wizard, account list, attack history (admin: all users, user: own),
+  cooldown/duration/whitelist enforcement identical to the native console
 - **Security**: server-side sessions (HttpOnly, SameSite=Strict, idle 30 m /
   absolute 12 h), per-IP login rate limiting (10/min → `429`), Origin/CSRF
   checks, strict CSP + security headers, panic recovery, graceful shutdown
-- **Scope**: monitoring only — **no attack-launch controls, no command
-  passthrough**; the UI never influences bot behaviour
 - **Config**: `WEBUI_ENABLED` (default `1`), `WEBUI_ADDR` (default
   `127.0.0.1:8080`)
-- **Tests**: `go test ./cnc` — 12 tests covering auth flows, rate limiting,
+- **Tests**: `go test ./cnc` — 17 tests covering auth flows, rate limiting,
   CSRF, status/events, SSE, static serving + headers + SPA fallback, idle
-  expiry, event-log bounds, panic recovery, and real `clientList` integration
+  expiry, event-log bounds, panic recovery, attack launch validation and
+  controller outcomes, account management, scoped history, and real
+  `clientList` integration
 
 ### Loader (`loader/`)
 
@@ -285,7 +293,7 @@ cd dlr && ./build.sh             # → dlr/release/dlr.<arch>
 ```bash
 cd mirai
 go build -o release/cnc cnc/*.go # same command build.sh uses
-go test ./cnc                    # web UI test suite (12 tests)
+go test ./cnc                    # web UI test suite (17 tests)
 ```
 
 ---
@@ -409,8 +417,10 @@ GO111MODULE=off GOPATH=... go build cnc/*.go   # legacy GOPATH build
 End-to-end verification performed in this fork: real CnC binary + MySQL
 protocol test server + simulated devices speaking the real handshake —
 unauthenticated `401` → real-credential login `200` → live dashboard (bot
-counts and distribution) → SSE events → telnet console regression
-(`botcount` matches the web UI exactly).
+counts and distribution) → SSE events → attack launch through the full
+server-side pipeline (validated, limited, cooldown-enforced, and **delivered
+to a bot socket**) → account creation with a real `TryLogin` round-trip →
+telnet console regression (`botcount` matches the web UI exactly).
 
 ---
 
