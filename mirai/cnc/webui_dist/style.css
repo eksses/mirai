@@ -1,4 +1,4 @@
-/* CnC Lab Console — dashboard styles (no external dependencies) */
+/* CnC Console — production dashboard styles (self-hosted, no external deps) */
 
 :root {
   --bg: #0a0e13;
@@ -39,7 +39,106 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---------- top bar ---------- */
+[hidden] { display: none !important; }
+
+/* ================= login ================= */
+
+.login-wrap {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: min(380px, 100%);
+  padding: 28px 28px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: rise 0.35s ease;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.login-brand h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.login-brand p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field span {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.field input {
+  background: #0a1017;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text);
+  font-size: 14px;
+  padding: 10px 12px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.field input:focus {
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+}
+
+.login-error {
+  font-size: 12.5px;
+  color: #fecaca;
+  background: rgba(248, 113, 113, 0.10);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  border-radius: 8px;
+  padding: 8px 11px;
+}
+
+.btn-primary {
+  appearance: none;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #34d399, #2dd4bf);
+  color: #052e1e;
+  font-weight: 700;
+  font-size: 14px;
+  padding: 11px 14px;
+  cursor: pointer;
+  transition: filter 0.15s, transform 0.05s;
+}
+.btn-primary:hover { filter: brightness(1.07); }
+.btn-primary:active { transform: translateY(1px); }
+.btn-primary:disabled { opacity: 0.55; cursor: wait; }
+
+.login-foot {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--faint);
+  text-align: center;
+}
+
+/* ================= top bar ================= */
+
 .topbar {
   position: sticky;
   top: 0;
@@ -48,8 +147,8 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 26px;
-  background: rgba(10, 14, 19, 0.85);
+  padding: 13px 26px;
+  background: rgba(10, 14, 19, 0.88);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border-soft);
 }
@@ -84,18 +183,6 @@ body {
 
 .topbar-right { display: flex; align-items: center; gap: 12px; }
 
-.badge {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  padding: 4px 9px;
-  border-radius: 999px;
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-}
-.badge[hidden] { display: none; }
-
 .conn-pill {
   display: inline-flex;
   align-items: center;
@@ -112,15 +199,11 @@ body {
   height: 8px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.5);
   animation: pulse 2.2s infinite;
 }
-.conn-pill[data-state="down"] .dot {
-  background: var(--danger);
-  animation: none;
-  box-shadow: none;
-}
+.conn-pill[data-state="down"] .dot { background: var(--danger); animation: none; }
 .conn-pill[data-state="down"] { color: #fca5a5; border-color: rgba(248, 113, 113, 0.35); }
+.conn-pill[data-state="warn"] .dot { background: var(--warn); animation: none; }
 
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.45); }
@@ -137,7 +220,44 @@ body {
   text-align: right;
 }
 
-/* ---------- layout ---------- */
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  font-size: 12.5px;
+}
+.user-name { font-weight: 600; }
+.user-role {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 999px;
+  padding: 1.5px 7px;
+}
+
+.btn-ghost {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 9px;
+  font-size: 12.5px;
+  padding: 6.5px 12px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+.btn-ghost:hover { color: var(--text); border-color: #2c3c4d; }
+
+/* ================= layout ================= */
+
 .shell {
   max-width: 1240px;
   margin: 0 auto;
@@ -160,7 +280,6 @@ body {
   background: rgba(248, 113, 113, 0.10);
   color: #fecaca;
 }
-.banner[hidden] { display: none; }
 
 .card {
   background: linear-gradient(180deg, var(--card), var(--card-2));
@@ -169,7 +288,8 @@ body {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
 }
 
-/* ---------- KPI row ---------- */
+/* ================= KPI row ================= */
+
 .kpis {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
@@ -259,7 +379,8 @@ body {
   background: rgba(251, 191, 36, 0.10);
 }
 
-/* ---------- panels ---------- */
+/* ================= panels ================= */
+
 .grid-2 {
   display: grid;
   grid-template-columns: 1.05fr 1fr;
@@ -306,12 +427,13 @@ body {
   text-align: center;
 }
 
-/* ---------- distribution bars ---------- */
+/* ================= distribution bars ================= */
+
 .dist { display: flex; flex-direction: column; gap: 11px; }
 
 .bar-row {
   display: grid;
-  grid-template-columns: minmax(70px, 140px) 1fr 78px;
+  grid-template-columns: minmax(70px, 140px) 1fr 86px;
   align-items: center;
   gap: 12px;
 }
@@ -345,7 +467,8 @@ body {
 }
 .bar-count b { color: var(--text); font-weight: 600; }
 
-/* ---------- activity feed ---------- */
+/* ================= activity feed ================= */
+
 .feed {
   height: 328px;
   overflow-y: auto;
@@ -403,7 +526,8 @@ body {
 }
 .feed-row[data-level="error"] .feed-text { color: #fecaca; }
 
-/* ---------- footer ---------- */
+/* ================= footer ================= */
+
 .footer {
   max-width: 1240px;
   margin: 0 auto;
@@ -417,15 +541,15 @@ body {
   text-align: center;
 }
 
-/* ---------- responsive ---------- */
+/* ================= responsive ================= */
+
 @media (max-width: 920px) {
   .grid-2 { grid-template-columns: 1fr; }
   .kpi-value { font-size: 34px; }
 }
-@media (max-width: 560px) {
-  .topbar { padding: 12px 16px; }
+@media (max-width: 640px) {
+  .topbar { padding: 12px 16px; flex-wrap: wrap; }
   .shell { padding: 16px 16px 26px; }
-  .clock { display: none; }
-  .brand-text p { display: none; }
-  .bar-row { grid-template-columns: minmax(60px, 100px) 1fr 64px; }
+  .clock, .brand-text p { display: none; }
+  .bar-row { grid-template-columns: minmax(60px, 100px) 1fr 70px; }
 }

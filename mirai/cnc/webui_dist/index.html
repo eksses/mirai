@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex, nofollow">
+  <title>CnC Console — Monitor</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- ============ login view ============ -->
+  <div class="login-wrap" id="view-login" hidden>
+    <form class="login-card card" id="login-form" autocomplete="on" novalidate>
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.8 4.8 5.6v5.9c0 4.4 3 8.4 7.2 9.7 4.2-1.3 7.2-5.3 7.2-9.7V5.6L12 2.8Z"/>
+            <path d="M9.2 12.1l1.9 1.9 3.7-3.9"/>
+          </svg>
+        </span>
+        <div>
+          <h1>CnC Console</h1>
+          <p>Monitoring dashboard · authorized lab use</p>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Username</span>
+        <input type="text" id="login-user" name="username" autocomplete="username" required maxlength="64" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="login-pass" name="password" autocomplete="current-password" required maxlength="256">
+      </label>
+
+      <div class="login-error" id="login-error" role="alert" hidden></div>
+
+      <button type="submit" class="btn-primary" id="login-btn">Sign in</button>
+
+      <p class="login-foot">Uses the same accounts as the native admin console.</p>
+    </form>
+  </div>
+
+  <!-- ============ dashboard view ============ -->
+  <div id="view-dashboard" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.8 4.8 5.6v5.9c0 4.4 3 8.4 7.2 9.7 4.2-1.3 7.2-5.3 7.2-9.7V5.6L12 2.8Z"/>
+            <path d="M9.2 12.1l1.9 1.9 3.7-3.9"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>CnC Console</h1>
+          <p>Monitoring dashboard · read-only</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="conn-pill" id="ui-conn" data-state="ok">
+          <span class="dot"></span><span id="ui-conn-text">live</span>
+        </span>
+        <time class="clock" id="clock">--:--:--</time>
+        <div class="user-chip" id="user-chip">
+          <span class="user-name" id="user-name">—</span>
+          <span class="user-role" id="user-role" hidden>admin</span>
+        </div>
+        <button class="btn-ghost" id="logout-btn" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <div class="banner" id="banner" hidden></div>
+
+      <section class="kpis" aria-label="Key metrics">
+        <article class="card kpi">
+          <div class="kpi-head">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/>
+                <rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/>
+                <rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/>
+                <rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>
+              </svg>
+            </span>
+            <span class="kpi-label">Bots online</span>
+          </div>
+          <div class="kpi-value" id="kpi-bots">—</div>
+          <div class="kpi-sub" id="kpi-bots-sub">connecting…</div>
+        </article>
+
+        <article class="card kpi">
+          <div class="kpi-head">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="6" rx="7.5" ry="3"/>
+                <path d="M4.5 6v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6"/>
+                <path d="M4.5 12v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/>
+              </svg>
+            </span>
+            <span class="kpi-label">Database</span>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi-value sm" id="kpi-db">—</div>
+            <span class="chip" id="chip-db" data-state="unknown">···</span>
+          </div>
+          <div class="kpi-sub" id="kpi-db-sub">—</div>
+        </article>
+
+        <article class="card kpi">
+          <div class="kpi-head">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="8.5"/>
+                <path d="M12 7.5V12l3 2"/>
+              </svg>
+            </span>
+            <span class="kpi-label">Console uptime</span>
+          </div>
+          <div class="kpi-value sm" id="kpi-uptime">—</div>
+          <div class="kpi-sub" id="kpi-uptime-sub">—</div>
+        </article>
+
+        <article class="card kpi">
+          <div class="kpi-head">
+            <span class="kpi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="8.5" r="3.5"/>
+                <path d="M5 19.5c1.4-3.3 4-5 7-5s5.6 1.7 7 5"/>
+              </svg>
+            </span>
+            <span class="kpi-label">Session</span>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi-value sm" id="kpi-session">—</div>
+            <span class="chip" id="chip-session" data-state="unknown">···</span>
+          </div>
+          <div class="kpi-sub" id="kpi-session-sub">—</div>
+        </article>
+      </section>
+
+      <section class="grid-2">
+        <article class="card panel">
+          <header class="panel-head">
+            <div>
+              <h2>Bot distribution</h2>
+              <p>connected bots grouped by source id</p>
+            </div>
+            <span class="panel-meta" id="dist-meta"></span>
+          </header>
+          <div class="dist" id="dist">
+            <div class="empty" id="dist-empty">No data yet</div>
+          </div>
+        </article>
+
+        <article class="card panel">
+          <header class="panel-head">
+            <div>
+              <h2>Activity</h2>
+              <p>live console &amp; session events</p>
+            </div>
+            <span class="panel-meta" id="feed-meta"></span>
+          </header>
+          <div class="feed" id="feed" role="log" aria-live="polite">
+            <div class="empty">Waiting for events…</div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Read-only monitoring — no attack controls, no command execution.</span>
+      <span>Authorized, isolated lab environments only.</span>
+    </footer>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
